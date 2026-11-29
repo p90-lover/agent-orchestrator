@@ -25,7 +25,7 @@ func prepareGatewayCatalog(ctx context.Context, cfg acpdriver.LaunchConfig, env 
 	if model == "" || url == "" || cfg.Model != ports.PiGatewayProvider+"/"+model {
 		return nil
 	}
-	if url != ports.CPAGatewayBaseURL+"/v1" || strings.TrimSpace(env[gatewayKeyEnv]) == "" {
+	if url != ports.CPAGatewayBaseURL()+"/v1" || strings.TrimSpace(env[gatewayKeyEnv]) == "" {
 		return errors.New("Pi's Coding Tools model needs the local CPA gateway and its current credential")
 	}
 	window, err := strconv.Atoi(env["AO_PI_GATEWAY_CONTEXT_WINDOW"])

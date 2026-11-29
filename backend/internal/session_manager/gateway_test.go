@@ -132,6 +132,39 @@ func TestSessionGatewaySurvivesRestartAndPointsAgentsAtCPA(t *testing.T) {
 	}
 }
 
+// An app whose CPA listens on another loopback port (Coding Agent beside Coding Tools: 8327)
+// sends every harness there, the Codex home included, and a Codex home written for 8317
+// earlier is rewritten.
+func TestSessionGatewayFollowsTheAppsCPAPort(t *testing.T) {
+	dataDir := t.TempDir()
+	m := &Manager{dataDir: dataDir, logger: slog.Default()}
+	if err := m.gateways.set(dataDir, "ses-1", ports.SessionGateway{Provider: "cpa", Model: "luna"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvCodingToolsCPAKey, "cpa-local-key")
+	if _, err := prepareCodexGatewayHome(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(ports.EnvCPAGatewayPort, "8327")
+	env := map[string]string{}
+	m.applySessionGateway(env, "ses-1", false)
+	for key, want := range map[string]string{
+		"ANTHROPIC_BASE_URL":          "http://127.0.0.1:8327",
+		"OPENAI_BASE_URL":             "http://127.0.0.1:8327/v1",
+		"AGY_LLM_GATEWAY_URL":         "http://127.0.0.1:8327",
+		"AO_PI_GATEWAY_URL":           "http://127.0.0.1:8327/v1",
+		"UNREAL_HARNESS_LLM_BASE_URL": "http://127.0.0.1:8327/v1",
+	} {
+		if env[key] != want {
+			t.Fatalf("env[%s] = %q, want %q", key, env[key], want)
+		}
+	}
+	config, err := os.ReadFile(filepath.Join(dataDir, "gateway-homes", "codex", "config.toml"))
+	if err != nil || !strings.Contains(string(config), `base_url = "http://127.0.0.1:8327/v1"`) {
+		t.Fatalf("Codex gateway config = %q, %v; want CPA on 8327", config, err)
+	}
+}
+
 // A CPA gateway model on Claude Code is served by the gateway, so Claude's own model catalog
 // (stale here, as it is without AO's ACP runtime) must not reject it.
 func TestGatewayModelSkipsTheAgentsOwnModelCatalog(t *testing.T) {

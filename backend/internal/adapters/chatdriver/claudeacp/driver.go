@@ -97,7 +97,7 @@ func New(plugin claudePlugin, log *slog.Logger, onAuthRejected func()) ports.Cha
 			// and provider model discovery would only describe that gateway, at the cost
 			// of cold Claude CLI starts before every launch. Its first request reports a
 			// gateway failure anyway.
-			gatewaySession := strings.TrimRight(cfg.Env["ANTHROPIC_BASE_URL"], "/") == ports.CPAGatewayBaseURL
+			gatewaySession := strings.TrimRight(cfg.Env["ANTHROPIC_BASE_URL"], "/") == ports.CPAGatewayBaseURL()
 			// The auth check and model discovery each start the Claude CLI
 			// (`claude auth status`) cold; run side by side, a launch waits for
 			// one of them instead of both in a row.

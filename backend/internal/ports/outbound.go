@@ -512,11 +512,6 @@ var (
 	ErrRuntimeProbeInconclusive = errors.New("runtime: liveness probe inconclusive")
 )
 
-// CPAGatewayBaseURL is where a gateway session's agent reaches the local CPA
-// proxy (session_manager.gatewayEnv). Chat drivers recognise a gateway session
-// by it.
-const CPAGatewayBaseURL = "http://127.0.0.1:8317"
-
 // WorkspaceConfig is the spec for creating or restoring a session's workspace.
 type WorkspaceConfig struct {
 	ProjectID domain.ProjectID
