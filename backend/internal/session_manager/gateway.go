@@ -27,7 +27,6 @@ const EnvCodingToolsCPAKey = "CODING_TOOLS_CPA_KEY"
 const GatewayProviderCPA = "cpa"
 
 const (
-	cpaGatewayBaseURL = ports.CPAGatewayBaseURL
 	gatewayFileName   = "coding-tools-gateways.json"
 	maxGatewayEntries = 2000
 )
@@ -58,15 +57,17 @@ const agyHelperModel = "gemini-3.1-flash-lite-preview"
 // codexGatewayConfig is the whole config.toml of the Codex home used by gateway sessions.
 // Codex ignores OPENAI_BASE_URL when the user's own config picks a provider or a ChatGPT
 // sign-in, so gateway sessions run from a home whose only setting is the CPA provider.
-const codexGatewayConfig = `# Written by Agent Orchestrator for Coding Tools CPA gateway sessions.
+func codexGatewayConfig(cpaBaseURL string) string {
+	return `# Written by Agent Orchestrator for Coding Tools CPA gateway sessions.
 model_provider = "coding_tools_cpa"
 
 [model_providers.coding_tools_cpa]
 name = "Coding Tools CPA"
-base_url = "` + cpaGatewayBaseURL + `/v1"
+base_url = "` + cpaBaseURL + `/v1"
 env_key = "OPENAI_API_KEY"
 wire_api = "responses"
 `
+}
 
 // gatewayEnv points every supported agent at CPA with the chosen model. Each agent
 // reads only its own family of variables and ignores the rest:
@@ -82,6 +83,7 @@ wire_api = "responses"
 // codexHome is empty when that home could not be prepared.
 func gatewayEnv(gateway ports.SessionGateway, key, codexHome string) map[string]string {
 	model := gateway.Model
+	cpaGatewayBaseURL := ports.CPAGatewayBaseURL()
 	env := map[string]string{
 		"AO_PI_GATEWAY_URL":           cpaGatewayBaseURL + "/v1",
 		"AO_PI_GATEWAY_API_KEY":       key,
@@ -135,11 +137,12 @@ func prepareCodexGatewayHome(dataDir string) (string, error) {
 		return "", err
 	}
 	configPath := filepath.Join(home, "config.toml")
-	if current, err := os.ReadFile(configPath); err == nil && string(current) == codexGatewayConfig {
+	config := codexGatewayConfig(ports.CPAGatewayBaseURL())
+	if current, err := os.ReadFile(configPath); err == nil && string(current) == config {
 		return home, nil
 	}
 	temp := configPath + ".tmp"
-	if err := os.WriteFile(temp, []byte(codexGatewayConfig), 0o600); err != nil {
+	if err := os.WriteFile(temp, []byte(config), 0o600); err != nil {
 		return "", err
 	}
 	if err := os.Rename(temp, configPath); err != nil {

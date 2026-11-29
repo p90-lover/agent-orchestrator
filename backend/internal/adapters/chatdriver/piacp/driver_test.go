@@ -94,7 +94,7 @@ func TestGatewayCatalogIsReadyBeforeTheDaemonStarts(t *testing.T) {
 	const key = "test-credential-not-for-disk"
 	original := map[string]string{
 		"PI_CODING_AGENT_DIR":          userConfig,
-		"AO_PI_GATEWAY_URL":            ports.CPAGatewayBaseURL + "/v1",
+		"AO_PI_GATEWAY_URL":            ports.CPAGatewayBaseURL() + "/v1",
 		"AO_PI_GATEWAY_MODEL":          model,
 		"AO_PI_GATEWAY_CONTEXT_WINDOW": "65536",
 		gatewayKeyEnv:                  key,

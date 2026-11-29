@@ -273,7 +273,7 @@ func TestClaudeGatewayFastModeAsksThroughTheRequestBody(t *testing.T) {
 	t.Setenv(EnvRTKClaudeHook, "")
 	t.Setenv(EnvRTKClaudePowerShellHook, "")
 	gatewayEnv := func(extra map[string]string) map[string]string {
-		env := map[string]string{"ANTHROPIC_BASE_URL": ports.CPAGatewayBaseURL}
+		env := map[string]string{"ANTHROPIC_BASE_URL": ports.CPAGatewayBaseURL()}
 		for key, value := range extra {
 			env[key] = value
 		}
