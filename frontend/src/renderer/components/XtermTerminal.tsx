@@ -38,6 +38,7 @@ import { isDialogOrMenuOpen } from "../lib/dom-selectors";
 import { TERMINAL_FONT_SIZE_DEFAULT } from "../lib/design-tokens";
 import { isWebLink, openLinkInSystemBrowser } from "../lib/external-link-policy";
 import { findSessionLinks } from "../lib/session-links";
+import { agySignInLinks, copyAgyLinkWithUserGesture, isAgyGoogleSignInLink, isLocalAgyTerminal } from "../lib/agy-terminal-clipboard";
 import { isMacPlatform } from "../lib/platform";
 import { applyDocumentTheme, applyDocumentThemeStyle } from "../lib/theme";
 import {
@@ -739,7 +740,8 @@ export function XtermTerminal(props: XtermTerminalProps) {
 		const trackHover = (event: MouseEvent, uri: string) => {
 			const webUri = isWebLink(uri) ? uri : null;
 			hoveredLinkRef.current = webUri;
-			if (webUri) linkPreviewControlsRef.current.show(webUri, event.clientX, event.clientY);
+			// Never send a Google authorization URL to link previews; its query belongs to sign-in.
+			if (webUri && !isAgyGoogleSignInLink(webUri)) linkPreviewControlsRef.current.show(webUri, event.clientX, event.clientY);
 			else linkPreviewControlsRef.current.hide(true);
 		};
 		const clearHover = () => {
@@ -812,6 +814,16 @@ export function XtermTerminal(props: XtermTerminalProps) {
 		// A remote terminal detects no plain-text links at all: no web-link addon
 		// and no ao: session link provider.
 		if (!remote) {
+			if (isLocalAgyTerminal(window.location.hash)) {
+				term.registerLinkProvider({
+					provideLinks(y, callback) {
+						const full = agySignInLinks(term.buffer.active, y);
+						callback(full.length ? full.map(link => ({
+							...link, activate: activateLink, hover: trackHover, leave: clearHover,
+						})) : undefined);
+					},
+				});
+			}
 			term.loadAddon(new WebLinksAddon(activateLink, { hover: trackHover, leave: clearHover }));
 			term.registerLinkProvider(sessionLinkProvider(term, activateLink));
 		}
@@ -1900,7 +1912,15 @@ export function XtermTerminal(props: XtermTerminalProps) {
 							<DropdownMenuItem onSelect={() => {
 								const { link } = contextMenu;
 								setContextMenuOpen(false);
-								if (link) void aoBridge.clipboard.writeText(link);
+								if (!link) return;
+								if (isLocalAgyTerminal(window.location.hash)
+									&& copyAgyLinkWithUserGesture(document, link, navigator.userActivation?.isActive === true)) {
+									showCopiedToastRef.current();
+									return;
+								}
+								void aoBridge.clipboard.writeText(link).then(() => showCopiedToastRef.current(), () => {
+									console.warn("Unable to copy terminal link");
+								});
 							}}>
 								{t("link.copy")}
 							</DropdownMenuItem>
