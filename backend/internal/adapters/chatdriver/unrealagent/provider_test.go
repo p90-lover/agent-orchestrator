@@ -20,7 +20,8 @@ import (
 )
 
 type fakeProviderClient struct {
-	request chan llm.Request
+	request           chan llm.Request
+	withProviderItems bool
 }
 
 type writerFunc func([]byte) (int, error)
@@ -29,7 +30,7 @@ func (write writerFunc) Write(value []byte) (int, error) { return write(value) }
 
 func (client *fakeProviderClient) Respond(_ context.Context, request llm.Request, _ llm.RequestOptions) (llm.Response, error) {
 	client.request <- request
-	return llm.Response{
+	response := llm.Response{
 		ID: "response-1",
 		Output: []llm.Item{{
 			ProviderID: "message-1",
@@ -37,7 +38,19 @@ func (client *fakeProviderClient) Respond(_ context.Context, request llm.Request
 			Data:       llm.Message{Role: llm.RoleAssistant, Text: "done"},
 		}},
 		Usage: llm.Usage{InputTokens: 3, OutputTokens: 1},
-	}, nil
+	}
+	if client.withProviderItems {
+		response.Output = append([]llm.Item{
+			{ProviderID: "opaque", Type: llm.ItemProvider, Data: llm.ProviderItem{
+				Type: "opaque", Raw: []byte(`{"type":"opaque","value":"private-opaque-fixture"}`),
+			}},
+			{ProviderID: "reasoning-1", Type: llm.ItemProvider, Data: llm.ProviderItem{
+				Type: "reasoning", Raw: []byte(`{"type":"reasoning","encrypted":"private-opaque-fixture"}`),
+				Display: &llm.ProviderDisplay{Kind: llm.ProviderDisplayReasoning, Text: "Visible summary."},
+			}},
+		}, response.Output...)
+	}
+	return response, nil
 }
 
 func (*fakeProviderClient) Close() error { return nil }
@@ -47,7 +60,7 @@ func TestProviderRunsPersistentTurnProtocol(t *testing.T) {
 	defer cancel()
 	inputReader, inputWriter := io.Pipe()
 	outputReader, outputWriter := io.Pipe()
-	client := &fakeProviderClient{request: make(chan llm.Request, 1)}
+	client := &fakeProviderClient{request: make(chan llm.Request, 1), withProviderItems: true}
 	cfg := providerConfig{
 		AOSessionID: "ao-session", ProviderConversationID: "provider-session",
 		DataDir: t.TempDir(), WorkspacePath: t.TempDir(),
@@ -78,6 +91,14 @@ func TestProviderRunsPersistentTurnProtocol(t *testing.T) {
 		}
 		if incoming.Type == "event" && incoming.Event != nil {
 			seen[incoming.Event.Kind] = true
+			event := incoming.Event
+			encoded, err := json.Marshal(event)
+			if err != nil || event.ProviderItemID == "opaque" || bytes.Contains(encoded, []byte("private-opaque-fixture")) {
+				t.Fatalf("opaque provider data escaped into the timeline: %v", err)
+			}
+			if event.Kind == ports.ChatEventReasoningDelta && (event.Delta != "Visible summary." || event.ProviderItemID != "reasoning-1") {
+				t.Fatalf("unexpected reasoning display: %#v", event)
+			}
 			if incoming.EventID == "" {
 				t.Fatalf("event %#v has no durable id", incoming.Event)
 			}
@@ -85,6 +106,7 @@ func TestProviderRunsPersistentTurnProtocol(t *testing.T) {
 	}
 	for _, kind := range []ports.ChatEventKind{
 		ports.ChatEventTurnStarted,
+		ports.ChatEventReasoningDelta,
 		ports.ChatEventMessageDelta,
 		ports.ChatEventMessageCompleted,
 		ports.ChatEventUsage,
