@@ -9,10 +9,18 @@ default 10 minutes). To pin a model, supply `--model <slug>` with an exact slug
 from `agy models`. The server passes that slug to the CLI and requires the
 CLI's `init.model` to match it. An unsupported, missing, or mismatched model
 fails the task without falling back. If no model is pinned, the CLI chooses the
-model under its usual configuration, and the result does not report a model. Start it only for a trusted worktree under the same OS user
-that has already signed in to the installed Antigravity CLI. Windows requires
-the native `agy.exe` on PATH. The helper does not log in, switch accounts,
-copy credentials, or open a network listener.
+model under its usual configuration, and the result does not report a model.
+Start it only for a trusted worktree under the same OS user that has already
+signed in to the installed Antigravity CLI. Without `--agy-executable`, the
+helper discovers the installed CLI normally (including a native `agy.exe`
+on Windows). For a fixed installation, pass `--agy-executable <path>` with
+the canonical absolute path to the regular native `agy` or `antigravity`
+binary (`.exe` on Windows). This path must have no symlinks and must not
+name a shell or command script. The helper checks the pin at startup and
+before launches; if it is missing, replaced, or invalid, it fails without
+searching for another executable. The host is responsible for trusting the
+installation, and MCP requests cannot change the pin. The helper does not log
+in, switch accounts, copy credentials, or open a network listener.
 
 After normal MCP initialization, `tools/list` advertises one tool,
 `run_agy_task`. Call it with `{"prompt":"Describe the task"}` (up to 8 KiB).

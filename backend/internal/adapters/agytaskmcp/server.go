@@ -109,10 +109,11 @@ func newServer(lifetime context.Context, cfg agy.HeadlessConfig, run runner) *mc
 			return nil, taskOutput{}, err
 		}
 		// Deliberately construct the launch config from fixed host settings.
-		// The configured model is a host pin, never a request argument.
+		// Both the model and executable are host pins, never request arguments.
 		runCfg := agy.HeadlessConfig{
 			WorkspacePath: cfg.WorkspacePath, Timeout: cfg.Timeout,
 			UseCLIPermissions: cfg.UseCLIPermissions, Prompt: input.Prompt, Model: cfg.Model,
+			PinnedExecutable: cfg.PinnedExecutable,
 		}
 		var started agy.HeadlessEvent
 		result, err := run(ctx, runCfg, func(event agy.HeadlessEvent) error {
@@ -145,6 +146,9 @@ func newServer(lifetime context.Context, cfg agy.HeadlessConfig, run runner) *mc
 		}
 		if errors.Is(err, agy.ErrHeadlessModelMismatch) {
 			return nil, taskOutput{}, agy.ErrHeadlessModelMismatch
+		}
+		if errors.Is(err, agy.ErrHeadlessExecutableUnavailable) {
+			return nil, taskOutput{}, agy.ErrHeadlessExecutableUnavailable
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, taskOutput{}, errors.New("Antigravity CLI task timed out")

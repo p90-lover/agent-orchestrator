@@ -45,6 +45,9 @@ type HeadlessConfig struct {
 	// UseCLIPermissions knowingly delegates tool policy to the installed CLI.
 	// There is no AO approval callback in print mode.
 	UseCLIPermissions bool
+	// PinnedExecutable is set only by a trusted local host. No discovery or
+	// fallback is attempted when it is present.
+	PinnedExecutable *HeadlessExecutable
 }
 
 // HeadlessEvent is AO-originated metadata, emitted only after our launched
@@ -161,7 +164,12 @@ func (r headlessRunner) run(ctx context.Context, cfg HeadlessConfig, onStart fun
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	path, err := r.resolve(runCtx)
+	var path string
+	if cfg.PinnedExecutable == nil {
+		path, err = r.resolve(runCtx)
+	} else {
+		path, err = cfg.PinnedExecutable.verifiedPath()
+	}
 	if err != nil {
 		return result, err
 	}

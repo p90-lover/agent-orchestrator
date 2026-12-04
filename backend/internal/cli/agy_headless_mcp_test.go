@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -152,6 +153,99 @@ printf '%s\n' "{\"event\":\"result\",\"result\":{\"conversation_id\":\"$id\",\"s
 		t.Fatal("canceled call did not return")
 	}
 	waitFor(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) })
+}
+
+func TestAgyHeadlessMCPUsesNativeHostPin(t *testing.T) {
+	ctx := t.Context()
+	workspace := t.TempDir()
+	pinDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := filepath.Join(pinDir, "antigravity")
+	source := filepath.Join(pinDir, "fixture.go")
+	const fixture = `package main
+import ("fmt"; "os")
+func main() {
+	if len(os.Args) != 10 || os.Args[1] != "-p" || os.Args[2] != "go" || os.Args[8] != "--model" || os.Args[9] != "test-model" {
+		os.Exit(17)
+	}
+	fmt.Println("{\"event\":\"init\",\"conversation_id\":\"99785bda-13f8-4b54-92d6-8654cc79d84d\",\"init\":{\"model\":\"test-model\"}}")
+	fmt.Println("{\"event\":\"result\",\"result\":{\"conversation_id\":\"99785bda-13f8-4b54-92d6-8654cc79d84d\",\"status\":\"SUCCESS\",\"response\":\"pinned native CLI\"}}")
+}
+`
+	if err := os.WriteFile(source, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", pinned, source)
+	build.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("compile native fixture: %v: %s", err, output)
+	}
+
+	// A PATH candidate is present and would leave a trail if discovered.
+	binDir := t.TempDir()
+	trail := filepath.Join(workspace, "fallback-ran")
+	const fallback = "#!/bin/sh\nprintf 'fallback' > \"$AO_TEST_AGY_FALLBACK\"\nexit 19\n"
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(fallback), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bindirReal, err := filepath.EvalSymlinks(binDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AO_TEST_AGY_FALLBACK", trail)
+	t.Setenv("AO_TEST_MCP_WORKSPACE", workspace)
+	t.Setenv("AO_AGY_PRINT_MCP_ACTIVE", "")
+	cmd := func(pin string) *exec.Cmd {
+		args := []string{"agent", "agy-headless-mcp", "--cwd", workspace, "--use-cli-permissions", "--timeout", "10s",
+			"--model", "test-model", "--agy-executable", pin}
+		binary := os.Getenv("AO_TEST_AGY_MCP_BINARY")
+		if binary == "" {
+			binary, err = os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			args = append([]string{"-test.run=^TestAgyHeadlessMCPChild$", "--"}, args...)
+		}
+		return exec.CommandContext(ctx, binary, args...)
+	}
+	for _, pin := range []string{"", "agy", filepath.Join(pinDir, "missing", "antigravity"), filepath.Join(bindirReal, "agy")} {
+		if output, err := cmd(pin).CombinedOutput(); err == nil || !strings.Contains(string(output), "--agy-executable:") {
+			t.Fatalf("invalid pin %q should fail before the MCP handshake; got %v, %q", pin, err, output)
+		}
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "fixed-host", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd(pinned), TerminateDuration: time.Second}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	call := func(arguments map[string]any) (*mcp.CallToolResult, error) {
+		return session.CallTool(ctx, &mcp.CallToolParams{Name: "run_agy_task", Arguments: arguments})
+	}
+	result, err := call(map[string]any{"prompt": "go"})
+	if err != nil || result.IsError || len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != "pinned native CLI" {
+		t.Fatalf("did not run the pinned native fixture: %+v %v", result, err)
+	}
+	if rejected, err := call(map[string]any{"prompt": "go", "agy-executable": filepath.Join(bindirReal, "agy")}); err == nil && !rejected.IsError {
+		t.Fatal("MCP request was allowed to include an executable override")
+	}
+
+	// Leave PATH available after startup, then invalidate the host pin.
+	if err := os.Remove(pinned); err != nil {
+		t.Fatal(err)
+	}
+	failure, err := call(map[string]any{"prompt": "go"})
+	if err != nil || !failure.IsError || len(failure.Content) != 1 ||
+		!strings.Contains(failure.Content[0].(*mcp.TextContent).Text, "pinned Antigravity CLI executable") {
+		t.Fatalf("invalidated pin did not fail closed: %+v %v", failure, err)
+	}
+	if _, err := os.Stat(trail); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("PATH fallback ran or its trail could not be checked: %v", err)
+	}
 }
 
 func waitFor(t *testing.T, f func() bool) {

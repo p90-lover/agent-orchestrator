@@ -17,6 +17,7 @@ import (
 
 func newAgyHeadlessMCPCommand() *cobra.Command {
 	var cfg agy.HeadlessConfig
+	var executable string
 	cmd := &cobra.Command{
 		Use:          "agy-headless-mcp --cwd <path> --use-cli-permissions",
 		Short:        "Serve the local Antigravity CLI task tool over stdio MCP",
@@ -45,6 +46,13 @@ func newAgyHeadlessMCPCommand() *cobra.Command {
 				return errors.New("the Antigravity MCP working directory does not exist or is not a directory")
 			}
 			cfg.WorkspacePath = workspace
+			if cmd.Flags().Changed("agy-executable") {
+				pinned, err := agy.PinHeadlessExecutable(executable)
+				if err != nil {
+					return usageError{fmt.Errorf("--agy-executable: %w", err)}
+				}
+				cfg.PinnedExecutable = pinned
+			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			return agytaskmcp.Serve(ctx, cfg)
@@ -52,6 +60,7 @@ func newAgyHeadlessMCPCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&cfg.WorkspacePath, "cwd", "", "Fixed working directory for Antigravity CLI")
 	cmd.Flags().StringVar(&cfg.Model, "model", "", "Fixed Antigravity model slug; fail if the CLI reports a different model")
+	cmd.Flags().StringVar(&executable, "agy-executable", "", "Canonical absolute path to the native Antigravity CLI; never search for a fallback")
 	cmd.Flags().BoolVar(&cfg.UseCLIPermissions, "use-cli-permissions", false, "Use current Antigravity CLI permissions without interactive approval")
 	cmd.Flags().DurationVar(&cfg.Timeout, "timeout", agy.DefaultHeadlessTimeout, "Maximum time per task")
 	return cmd
