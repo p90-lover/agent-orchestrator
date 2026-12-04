@@ -60,7 +60,7 @@ func newAgentCommand(ctx *commandContext) *cobra.Command {
 		Use:   "agent",
 		Short: "Inspect and run local agent tools",
 	}
-	cmd.AddCommand(newAgentListCommand(ctx), newAgyHeadlessCommand(agy.RunHeadless))
+	cmd.AddCommand(newAgentListCommand(ctx), newAgyHeadlessCommand(agy.RunHeadless), newAgyHeadlessMCPCommand())
 	return cmd
 }
 

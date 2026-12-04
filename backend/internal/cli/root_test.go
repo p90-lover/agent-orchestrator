@@ -172,6 +172,7 @@ func TestCLIInvocationActorType(t *testing.T) {
 
 func TestTelemetryMetaClassifiesRegisteredCommandPaths(t *testing.T) {
 	systemCommands := map[string]struct{}{
+		"ao agent agy-headless-mcp":  {},
 		"ao agent agy-headless":      {},
 		"ao agent-process":           {},
 		"ao agent-process supervise": {},
