@@ -24,6 +24,9 @@ import (
 // Keep it distinct from Antigravity ACP and from a proposed model selection.
 const HeadlessTransport = "agy-print"
 
+// ErrHeadlessModelMismatch means the local CLI could not attest the explicitly pinned model.
+var ErrHeadlessModelMismatch = errors.New("Antigravity CLI did not report the pinned model in its initialization")
+
 const (
 	DefaultHeadlessTimeout  = 10 * time.Minute
 	MaxHeadlessTimeout      = 2 * time.Hour
@@ -51,6 +54,7 @@ type HeadlessEvent struct {
 	Transport      string `json:"transport"`
 	RunID          string `json:"runId"`
 	ConversationID string `json:"conversationId"`
+	Model          string `json:"model,omitempty"`
 }
 
 type HeadlessResult struct {
@@ -58,6 +62,7 @@ type HeadlessResult struct {
 	Transport      string `json:"transport,omitempty"`
 	RunID          string `json:"runId,omitempty"`
 	ConversationID string `json:"conversationId,omitempty"`
+	Model          string `json:"model,omitempty"`
 	// Status is the outcome of the provider turn and process. SUCCESS does not
 	// prove that tools ran; the CLI can soft-deny a tool and still return success.
 	Status      string `json:"status"`
@@ -96,6 +101,22 @@ func resolveHeadlessBinary(ctx context.Context) (string, error) {
 	return path, nil
 }
 
+// ValidHeadlessModelSlug rejects whitespace, option-looking tokens and non-slug characters.
+func ValidHeadlessModelSlug(model string) bool {
+	if len(model) < 1 || len(model) > 128 {
+		return false
+	}
+	for i, r := range model {
+		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			continue
+		}
+		if i == 0 || (r != '-' && r != '_' && r != '.') {
+			return false
+		}
+	}
+	return true
+}
+
 func headlessArgs(cfg HeadlessConfig) ([]string, time.Duration, error) {
 	if !cfg.UseCLIPermissions {
 		return nil, 0, errors.New("agy print mode requires explicit use of Antigravity CLI permissions")
@@ -115,6 +136,9 @@ func headlessArgs(cfg HeadlessConfig) ([]string, time.Duration, error) {
 	}
 	args := []string{"-p", cfg.Prompt, "--output-format", "stream-json", "--disable-slash-commands", "--print-timeout", timeout.String()}
 	if model := strings.TrimSpace(cfg.Model); model != "" {
+		if !ValidHeadlessModelSlug(model) {
+			return nil, 0, errors.New("invalid Antigravity model slug")
+		}
 		args = append(args, "--model", model)
 	}
 	if effort := strings.TrimSpace(cfg.Effort); effort != "" {
@@ -162,7 +186,7 @@ func (r headlessRunner) run(ctx context.Context, cfg HeadlessConfig, onStart fun
 	// Cancel closes our reader even if a descendant inherited agy's pipe.
 	stopClose := context.AfterFunc(runCtx, func() { _ = stdout.Close() })
 	defer stopClose()
-	result, parseErr := readHeadlessStream(stdout, cfg.ConversationID, uuid.NewString(), onStart)
+	result, parseErr := readHeadlessStream(stdout, cfg.ConversationID, strings.TrimSpace(cfg.Model), uuid.NewString(), onStart)
 	if parseErr != nil {
 		cancel()
 	}
@@ -211,10 +235,12 @@ func (d *headlessDiagnostics) String() string {
 }
 
 type headlessWireEvent struct {
-	Event          string          `json:"event"`
-	ConversationID string          `json:"conversation_id"`
-	Init           json.RawMessage `json:"init"`
-	Result         *struct {
+	Event          string `json:"event"`
+	ConversationID string `json:"conversation_id"`
+	Init           *struct {
+		Model string `json:"model"`
+	} `json:"init"`
+	Result *struct {
 		ConversationID string `json:"conversation_id"`
 		Status         string `json:"status"`
 		Response       string `json:"response"`
@@ -224,7 +250,7 @@ type headlessWireEvent struct {
 
 // readHeadlessStream trusts only the transport envelopes from the child we
 // spawned. Agent text and tool events cannot update AO permissions or run IDs.
-func readHeadlessStream(r io.Reader, wantID, runID string, onStart func(HeadlessEvent) error) (HeadlessResult, error) {
+func readHeadlessStream(r io.Reader, wantID, wantModel, runID string, onStart func(HeadlessEvent) error) (HeadlessResult, error) {
 	out := HeadlessResult{Event: "result", Status: "ERROR"}
 	limited := &io.LimitedReader{R: r, N: headlessStreamLimit + 1}
 	scan := bufio.NewScanner(limited)
@@ -243,13 +269,18 @@ func readHeadlessStream(r io.Reader, wantID, runID string, onStart func(Headless
 		}
 		switch wire.Event {
 		case "init":
-			if out.RunID != "" || len(wire.Init) == 0 || wire.Init[0] != '{' ||
+			if out.RunID != "" || wire.Init == nil ||
 				!validHeadlessConversationID(wire.ConversationID) || (wantID != "" && wantID != wire.ConversationID) {
 				return out, errors.New("invalid agy print conversation initialization")
 			}
+			if wantModel != "" && wire.Init.Model != wantModel {
+				return out, ErrHeadlessModelMismatch
+			}
 			out.Transport, out.RunID, out.ConversationID = HeadlessTransport, runID, wire.ConversationID
+			// Without an explicit pin, do not claim which model the provider used.
+			out.Model = wantModel
 			if onStart != nil {
-				if err := onStart(HeadlessEvent{"started", out.Transport, out.RunID, out.ConversationID}); err != nil {
+				if err := onStart(HeadlessEvent{Event: "started", Transport: out.Transport, RunID: out.RunID, ConversationID: out.ConversationID, Model: out.Model}); err != nil {
 					return out, err
 				}
 			}

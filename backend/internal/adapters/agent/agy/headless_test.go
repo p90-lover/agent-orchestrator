@@ -2,6 +2,7 @@ package agy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,7 +45,7 @@ func TestReadHeadlessStream(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var markers []HeadlessEvent
-			result, err := readHeadlessStream(strings.NewReader(test.input), test.wantID, "ao-owned", func(e HeadlessEvent) error {
+			result, err := readHeadlessStream(strings.NewReader(test.input), test.wantID, "", "ao-owned", func(e HeadlessEvent) error {
 				markers = append(markers, e)
 				return nil
 			})
@@ -80,6 +81,7 @@ func TestHeadlessRunnerWithFakeCLI(t *testing.T) {
 		{"nonzero", "ERROR", true, true},
 		{"timeout", "INTERRUPTED", true, true},
 		{"malformed", "ERROR", true, false},
+		{"model-mismatch", "ERROR", true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -105,7 +107,10 @@ func TestHeadlessRunnerWithFakeCLI(t *testing.T) {
 			if calls != 1 || (err != nil) != test.err || result.Status != test.status || (result.Transport == HeadlessTransport) != test.marker {
 				t.Fatalf("command calls=%d, result=%+v, err=%v", calls, result, err)
 			}
-			if test.name == "success" && (result.Response != "answer" ||
+			if test.name == "model-mismatch" && !errors.Is(err, ErrHeadlessModelMismatch) {
+				t.Fatalf("expected model mismatch, got %v", err)
+			}
+			if test.name == "success" && (result.Response != "answer" || result.Model != "some-model" ||
 				!strings.Contains(result.Diagnostics, "tool denied; enable with a rule") ||
 				strings.ContainsRune(result.Diagnostics, 0x1b)) {
 				t.Fatalf("unexpected result or diagnostics: %+v", result)
@@ -141,7 +146,11 @@ func TestAgyPrintHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stdout, "not NDJSON")
 		os.Exit(3)
 	}
-	fmt.Fprint(os.Stdout, initAgy)
+	model := "some-model"
+	if mode == "model-mismatch" {
+		model = "other-model"
+	}
+	fmt.Fprint(os.Stdout, strings.Replace(initAgy, `"init":{`, `"init":{"model":"`+model+`",`, 1))
 	if mode == "timeout" {
 		time.Sleep(10 * time.Second)
 		os.Exit(4)
