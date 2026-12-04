@@ -245,7 +245,7 @@ func shouldEmitCLIInvocation(cmd *cobra.Command) bool {
 	// "ao completion"/"ao help" are shell setup and self-documentation.
 	// "ao pty-host" and "ao agent-process" are internal runtime processes.
 	// None reflect user activity.
-	case "ao daemon", "ao start", "ao completion", "ao help", "ao pty-host", "ao chat-host", "ao unreal-provider", "ao codex-login", "ao claude-login", "ao agent-process", "ao agent-process supervise":
+	case "ao agent agy-headless", "ao daemon", "ao start", "ao completion", "ao help", "ao pty-host", "ao chat-host", "ao unreal-provider", "ao codex-login", "ao claude-login", "ao agent-process", "ao agent-process supervise":
 		return false
 	default:
 		return true
@@ -274,6 +274,10 @@ func cliInvocationActorType(cmd *cobra.Command) string {
 
 func (c *commandContext) emitCLIUsageError(ctx context.Context, args []string, err error) {
 	command, commandPath := usageErrorCommand(args)
+	// Flag parse errors can quote raw arguments. Prompts stay off telemetry.
+	if commandPath == "ao agent agy-headless" {
+		return
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	_ = c.postLoopbackJSON(reqCtx, "/internal/telemetry/cli-usage-error", map[string]string{
