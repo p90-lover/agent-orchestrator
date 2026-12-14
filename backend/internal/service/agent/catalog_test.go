@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1626,7 +1627,12 @@ func TestGlobalModelDiscoveryUsesAODirectoryWithoutProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat model discovery directory: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o700 {
+	if !info.IsDir() {
+		t.Fatalf("model discovery path is not a directory: %v", info.Mode())
+	}
+	// Windows has no Unix permission bits: Go reports every directory as 0777,
+	// and the directory inherits the AO data directory's ACL instead.
+	if got := info.Mode().Perm(); runtime.GOOS != "windows" && got != 0o700 {
 		t.Fatalf("model discovery directory permissions = %o, want 700", got)
 	}
 }

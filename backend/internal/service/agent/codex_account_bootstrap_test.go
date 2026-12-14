@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -150,6 +151,11 @@ func TestCodexBootstrapPermanentSafetyFailure(t *testing.T) {
 	root := t.TempDir()
 	pending := filepath.Join(root, "pending")
 	if err := os.Symlink(t.TempDir(), pending); err != nil {
+		if runtime.GOOS == "windows" {
+			// Windows creates symlinks only with Developer Mode or
+			// SeCreateSymbolicLinkPrivilege.
+			t.Skipf("symlinks are unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
 	factory := &fakeCodexAccountFactory{}

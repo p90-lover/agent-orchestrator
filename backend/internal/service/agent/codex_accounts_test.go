@@ -234,6 +234,12 @@ func (f *fakeCodexLoginTerminal) CloseShellTerminal(_ context.Context, handle st
 	if f.closeErr != nil {
 		return f.closeErr
 	}
+	// shellterm deletes a closed terminal's record, so closing it again is
+	// NotFound. Windows verification closes the exited host before it commits
+	// and again when it finishes; the second close must not count twice.
+	if slices.Contains(f.closed, handle) {
+		return apierr.NotFound("SHELL_TERMINAL_NOT_FOUND", "Shell terminal not found")
+	}
 	f.closed = append(f.closed, handle)
 	return nil
 }
@@ -242,6 +248,41 @@ func (f *fakeCodexLoginTerminal) IsShellTerminalChildAlive(_ context.Context, _ 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return !f.childExited, nil
+}
+
+// exitLoginCommand marks the fake `codex-login` command as finished, as a real
+// one is once Codex has written the credential and returned.
+func (f *fakeCodexLoginTerminal) exitLoginCommand() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.childExited = true
+}
+
+// verifyFinishedLogin verifies a login whose terminal command has exited. On
+// Windows the daemon refuses to commit while the command still runs, because
+// its ConPTY host holds the pending directory open. Once the command exits,
+// the terminal monitor may begin the same verification first; this call then
+// sees it in progress, so wait for that verification's outcome.
+func verifyFinishedLogin(t *testing.T, manager *codexAccountManager, terminal *fakeCodexLoginTerminal, operationID string) domain.CodexAccountLoginOperation {
+	t.Helper()
+	terminal.exitLoginCommand()
+	result, err := manager.verifyLogin(context.Background(), operationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for result.Status == domain.CodexAccountLoginVerifying {
+		if time.Now().After(deadline) {
+			t.Fatalf("login verification did not finish: %#v", result)
+		}
+		time.Sleep(5 * time.Millisecond)
+		manager.mu.Lock()
+		if manager.login != nil && manager.login.snapshot.OperationID == operationID && !manager.login.committing {
+			result = manager.login.snapshot
+		}
+		manager.mu.Unlock()
+	}
+	return result
 }
 
 func supportedCodexAccountCapabilities() domain.CodexAccountCapabilities {
@@ -438,10 +479,7 @@ func TestNativeLoginCreatesAndActivatesFirstAccountWithoutProviderCheck(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed, err := manager.verifyLogin(context.Background(), started.Operation.OperationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	completed := verifyFinishedLogin(t, manager, terminal, started.Operation.OperationID)
 	if completed.Status != domain.CodexAccountLoginCompleted || completed.Account == nil || !completed.Account.Active || completed.Account.Authentication.State != domain.AgentAuthenticationAuthorized {
 		t.Fatalf("completed login = %#v", completed)
 	}
@@ -478,20 +516,18 @@ func TestNativeLoginVerificationDoesNotReplaceExistingDeviceAccount(t *testing.T
 	manager.newID = func() string { id := ids[index]; index++; return id }
 	manager.catalog.newID = func() string { return testAccountID }
 	manager.executable = func() (string, error) { return "/ao", nil }
-	manager.terminal = &fakeCodexLoginTerminal{writeCredential: true, result: shellterm.ShellTerminal{HandleID: "shellterm-login-1", Title: "Add Codex account"}}
+	terminal := &fakeCodexLoginTerminal{writeCredential: true, result: shellterm.ShellTerminal{HandleID: "shellterm-login-1", Title: "Add Codex account"}}
+	manager.terminal = terminal
 
 	started, err := manager.openLoginTerminal(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed, err := manager.verifyLogin(context.Background(), started.Operation.OperationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	completed := verifyFinishedLogin(t, manager, terminal, started.Operation.OperationID)
 	if completed.Status != domain.CodexAccountLoginCompleted || completed.Account == nil || completed.Account.Active {
 		t.Fatalf("completed login = %#v", completed)
 	}
-	current, err := readOpaqueCredential(manager.globalCredentialPath())
+	current, err := readDeviceOpaqueCredential(manager.globalCredentialPath())
 	if err != nil || !bytes.Equal(current, original) {
 		t.Fatalf("existing device credential changed: %q, %v", current, err)
 	}
@@ -521,19 +557,17 @@ func TestNativeLoginVerificationSavesAccountWhileDeviceReconciliationRetries(t *
 	manager.newID = func() string { id := ids[index]; index++; return id }
 	manager.catalog.newID = func() string { return testAccountID }
 	manager.executable = func() (string, error) { return "/ao", nil }
-	manager.terminal = &fakeCodexLoginTerminal{
+	terminal := &fakeCodexLoginTerminal{
 		writeCredential: true,
 		result:          shellterm.ShellTerminal{HandleID: "shellterm-login-1", Title: "Add Codex account"},
 	}
+	manager.terminal = terminal
 
 	started, err := manager.openLoginTerminal(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed, err := manager.verifyLogin(context.Background(), started.Operation.OperationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	completed := verifyFinishedLogin(t, manager, terminal, started.Operation.OperationID)
 	if completed.Status != domain.CodexAccountLoginCompleted || completed.Account == nil || !completed.Account.Active || completed.AccountID != testAccountID {
 		t.Fatalf("completed login = %#v", completed)
 	}
@@ -543,7 +577,7 @@ func TestNativeLoginVerificationSavesAccountWhileDeviceReconciliationRetries(t *
 	if _, err := readOpaqueCredential(filepath.Join(manager.catalog.root, testAccountID, codexCredentialHomeDirectory, codexCredentialFilename)); err != nil {
 		t.Fatalf("saved account credential: %v", err)
 	}
-	if credential, err := readOpaqueCredential(manager.globalCredentialPath()); err != nil || !bytes.Equal(credential, testOAuthCredential("", "opaque-login-credential")) {
+	if credential, err := readDeviceOpaqueCredential(manager.globalCredentialPath()); err != nil || !bytes.Equal(credential, testOAuthCredential("", "opaque-login-credential")) {
 		t.Fatalf("first saved account was not installed on the device: %q, %v", credential, err)
 	}
 }
@@ -568,11 +602,12 @@ func TestNativeReauthenticationReplacesTheExistingAccountSlot(t *testing.T) {
 	}
 	manager.newID = func() string { return "1c5de3ab-82d0-4a68-a06b-8495cdeab909" }
 	manager.executable = func() (string, error) { return "/ao", nil }
-	manager.terminal = &fakeCodexLoginTerminal{
+	terminal := &fakeCodexLoginTerminal{
 		writeCredential: true,
 		credential:      testOAuthCredential("provider-account", "new-access"),
 		result:          shellterm.ShellTerminal{HandleID: "shellterm-login-reauth", Title: "Sign in to Codex account"},
 	}
+	manager.terminal = terminal
 
 	started, err := manager.openLoginTerminal(context.Background(), record.Snapshot.ID)
 	if err != nil {
@@ -581,10 +616,7 @@ func TestNativeReauthenticationReplacesTheExistingAccountSlot(t *testing.T) {
 	if started.Operation.AccountID != record.Snapshot.ID {
 		t.Fatalf("reauthentication target = %q", started.Operation.AccountID)
 	}
-	completed, err := manager.verifyLogin(context.Background(), started.Operation.OperationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	completed := verifyFinishedLogin(t, manager, terminal, started.Operation.OperationID)
 	if completed.Status != domain.CodexAccountLoginCompleted || completed.Account == nil || completed.Account.ID != record.Snapshot.ID {
 		t.Fatalf("completed reauthentication = %#v", completed)
 	}
@@ -637,24 +669,22 @@ func TestActiveReauthenticationRevalidatesAndReplacesTheDeviceCredential(t *test
 	manager.mu.Unlock()
 	manager.newID = func() string { return "1c5de3ab-82d0-4a68-a06b-8495cdeab909" }
 	manager.executable = func() (string, error) { return "/ao", nil }
-	manager.terminal = &fakeCodexLoginTerminal{
+	terminal := &fakeCodexLoginTerminal{
 		writeCredential: true,
 		credential:      testOAuthCredential("provider-account", "new-access"),
 		result:          shellterm.ShellTerminal{HandleID: "shellterm-login-reauth", Title: "Sign in to Codex account"},
 	}
+	manager.terminal = terminal
 
 	started, err := manager.openLoginTerminal(context.Background(), record.Snapshot.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed, err := manager.verifyLogin(context.Background(), started.Operation.OperationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	completed := verifyFinishedLogin(t, manager, terminal, started.Operation.OperationID)
 	if completed.Status != domain.CodexAccountLoginCompleted || completed.Account == nil || !completed.Account.Active {
 		t.Fatalf("completed reauthentication = %#v", completed)
 	}
-	globalCredential, err := readOpaqueCredential(manager.globalCredentialPath())
+	globalCredential, err := readDeviceOpaqueCredential(manager.globalCredentialPath())
 	if err != nil || !bytes.Equal(globalCredential, testOAuthCredential("provider-account", "new-access")) {
 		t.Fatalf("device credential = %q, err=%v", globalCredential, err)
 	}
@@ -715,11 +745,12 @@ func TestActiveReauthenticationPreservesCredentialsWhenDeviceChangesAfterTermina
 	manager.newID = func() string { return "1c5de3ab-82d0-4a68-a06b-8495cdeab909" }
 	manager.executable = func() (string, error) { return "/ao", nil }
 	newCredential := testOAuthCredential("provider-account", "new-access")
-	manager.terminal = &fakeCodexLoginTerminal{
+	terminal := &fakeCodexLoginTerminal{
 		writeCredential: true,
 		credential:      newCredential,
 		result:          shellterm.ShellTerminal{HandleID: "shellterm-login-reauth", Title: "Sign in to Codex account"},
 	}
+	manager.terminal = terminal
 
 	started, err := manager.openLoginTerminal(context.Background(), record.Snapshot.ID)
 	if err != nil {
@@ -730,14 +761,11 @@ func TestActiveReauthenticationPreservesCredentialsWhenDeviceChangesAfterTermina
 		t.Fatal(err)
 	}
 
-	result, err := manager.verifyLogin(context.Background(), started.Operation.OperationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := verifyFinishedLogin(t, manager, terminal, started.Operation.OperationID)
 	if result.Status != domain.CodexAccountLoginRetryable {
 		t.Fatalf("reauthentication result = %#v", result)
 	}
-	globalCredential, err := readOpaqueCredential(manager.globalCredentialPath())
+	globalCredential, err := readDeviceOpaqueCredential(manager.globalCredentialPath())
 	if err != nil || !bytes.Equal(globalCredential, externalCredential) {
 		t.Fatalf("external device credential changed: credential=%q err=%v", globalCredential, err)
 	}
@@ -784,20 +812,18 @@ func TestActiveReauthenticationCommitsWhenProviderIsUnavailable(t *testing.T) {
 	manager.mu.Unlock()
 	manager.newID = func() string { return "1c5de3ab-82d0-4a68-a06b-8495cdeab909" }
 	manager.executable = func() (string, error) { return "/ao", nil }
-	manager.terminal = &fakeCodexLoginTerminal{
+	terminal := &fakeCodexLoginTerminal{
 		writeCredential: true,
 		credential:      testOAuthCredential("provider-account", "new-access"),
 		result:          shellterm.ShellTerminal{HandleID: "shellterm-login-reauth", Title: "Sign in to Codex account"},
 	}
+	manager.terminal = terminal
 
 	started, err := manager.openLoginTerminal(context.Background(), record.Snapshot.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed, err := manager.verifyLogin(context.Background(), started.Operation.OperationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	completed := verifyFinishedLogin(t, manager, terminal, started.Operation.OperationID)
 	if completed.Status != domain.CodexAccountLoginCompleted || completed.Account == nil || !completed.Account.Active {
 		t.Fatalf("completed reauthentication = %#v", completed)
 	}
@@ -1060,7 +1086,7 @@ func TestLogoutActiveAPIKeyRejectsExternalCredentialReplacement(t *testing.T) {
 	if err := manager.logout(context.Background(), record.Snapshot.ID); err == nil {
 		t.Fatal("logout accepted an externally replaced API-key credential")
 	}
-	global, err := readOpaqueCredential(manager.globalCredentialPath())
+	global, err := readDeviceOpaqueCredential(manager.globalCredentialPath())
 	if err != nil || !bytes.Equal(global, testAPIKeyCredential("external-api-key")) {
 		t.Fatalf("external global credential = %q, %v", global, err)
 	}
@@ -1988,7 +2014,7 @@ func TestRepeatedReconciliationRequestsJoinOneBackgroundRead(t *testing.T) {
 	for range 10 {
 		fixture.manager.requestGlobalReconciliationIfNeeded()
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		fixture.manager.mu.Lock()
 		started := fixture.manager.reconcile != nil
@@ -2012,7 +2038,10 @@ func TestRepeatedReconciliationRequestsJoinOneBackgroundRead(t *testing.T) {
 	}
 	release()
 
-	deadline = time.Now().Add(time.Second)
+	// This bound only stops a hung reconciliation. Each Windows read checks the
+	// ACL of the file and of every ancestor, so one reconciliation takes most of
+	// a second there, and a follow-up run may be queued behind it.
+	deadline = time.Now().Add(15 * time.Second)
 	for {
 		fixture.manager.mu.Lock()
 		finished := fixture.manager.reconciliation.Status == domain.CodexDeviceReconciliationVerified && !fixture.manager.reconcileRequested
@@ -2214,20 +2243,18 @@ func TestLoginDeduplicatesExistingAccountByProviderID(t *testing.T) {
 	manager.newID = func() string { return loginID }
 	manager.catalog.newID = func() string { return newAccountID }
 	manager.executable = func() (string, error) { return "/ao", nil }
-	manager.terminal = &fakeCodexLoginTerminal{
+	terminal := &fakeCodexLoginTerminal{
 		writeCredential: true,
 		credential:      testOAuthCredential("provider-account", "new-access"),
 		result:          shellterm.ShellTerminal{HandleID: "shellterm-dedup", Title: "Add Codex account"},
 	}
+	manager.terminal = terminal
 
 	started, err := manager.openLoginTerminal(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed, err := manager.verifyLogin(context.Background(), started.Operation.OperationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	completed := verifyFinishedLogin(t, manager, terminal, started.Operation.OperationID)
 	if completed.Status != domain.CodexAccountLoginCompleted {
 		t.Fatalf("login status = %q", completed.Status)
 	}
