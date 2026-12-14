@@ -16,6 +16,19 @@ type codexFileInfoWithSystem struct {
 	mode   *os.FileMode
 }
 
+// assertCodexStrictPrivatePath checks that a vault path carries exactly the
+// owner-only Unix mode AO gives it.
+func assertCodexStrictPrivatePath(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("%s mode = %o, want %o", path, got, want)
+	}
+}
+
 func (i codexFileInfoWithSystem) Sys() any { return i.system }
 func (i codexFileInfoWithSystem) Mode() os.FileMode {
 	if i.mode != nil {

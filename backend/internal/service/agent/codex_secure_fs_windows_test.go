@@ -281,6 +281,34 @@ func TestOpenCodexDeviceFileRejectsSandboxWrite(t *testing.T) {
 	}
 }
 
+// assertCodexStrictPrivatePath is the Windows counterpart of the Unix 0700/0600
+// check. Go reports every Windows directory as 0777 and every writable file as
+// 0666, so the mode says nothing here: privacy lives in the DACL that
+// protectCodexPrivateDirectory and protectCodexPrivateFile set.
+// It asks production's own validators, so it checks what the daemon enforces.
+func assertCodexStrictPrivatePath(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantDirectory := want.Perm() == 0o700; info.IsDir() != wantDirectory {
+		t.Fatalf("%s is a directory = %v, want %v", path, info.IsDir(), wantDirectory)
+	}
+	if info.IsDir() {
+		if err := validateCodexDirectory(path, true); err != nil {
+			t.Errorf("%s is not a private Codex directory: %v", path, err)
+		}
+		return
+	}
+	file, err := openCodexFileNoFollow(path)
+	if err != nil {
+		t.Errorf("%s is not a private Codex file: %v", path, err)
+		return
+	}
+	_ = file.Close()
+}
+
 func newWindowsDeviceCredentialTestFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "auth.json")
