@@ -6,6 +6,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
 )
 
 type agentListOptions struct {
@@ -56,9 +58,9 @@ type ensureAgentReadinessRequest struct {
 func newAgentCommand(ctx *commandContext) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "agent",
-		Short: "Inspect agent catalog readiness",
+		Short: "Inspect and run local agent tools",
 	}
-	cmd.AddCommand(newAgentListCommand(ctx))
+	cmd.AddCommand(newAgentListCommand(ctx), newAgyHeadlessCommand(agy.RunHeadless))
 	return cmd
 }
 
